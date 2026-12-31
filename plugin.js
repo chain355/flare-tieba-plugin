@@ -333,7 +333,7 @@
     "flare.datasource.post/v1": ["detail", "context", "contextTabs", "contextPage"],
     "flare.datasource.compose/v2": ["publish"],
     "flare.datasource.search/v1": ["posts", "profiles", "discoverPosts", "discoverProfiles", "discoverHashtags"],
-    "flare.datasource.profile/v1": ["byId", "byHandle"]
+    "flare.datasource.profile/v1": ["byId", "byHandle", "timeline"]
   };
   var DEFAULT_OPTIONS = {
     hideAds: true,
@@ -472,7 +472,8 @@
         },
         async byHandle({ handle }, context) {
           return findProfile(handle, context);
-        }
+        },
+        timeline: loadProfileTimeline
       },
       post: {
         async detail({ key: { id } }, context) {
@@ -1081,7 +1082,11 @@
       const raw = asObject(value);
       const user = mapUser(raw);
       if (user) {
-        unique.set(user.key.id, { profile: user, uid: numericId(raw?.id ?? raw?.uid ?? raw?.user_id) });
+        unique.set(user.key.id, {
+          profile: user,
+          uid: numericId(raw?.id ?? raw?.uid ?? raw?.user_id),
+          portrait: portraitIdOf(text(raw?.portrait_url || raw?.portrait))
+        });
       }
     }
     const entries = [...unique.values()];
@@ -1108,6 +1113,72 @@
     );
     if (!matched) fail("NotFound", "error.userNotFound", "Tieba user not found");
     return matched.profile;
+  }
+  async function findProfileEntry(identifier, context, token) {
+    if (token && token !== identifier) {
+      const { entries: entries2 } = await searchUserEntries(token, 1, context);
+      const matched2 = entries2.find(
+        (entry) => entry.uid === identifier || entry.profile.key.id === identifier || entry.profile.handle === token
+      );
+      if (matched2) return matched2;
+    }
+    const { entries } = await searchUserEntries(identifier, 1, context);
+    const matched = entries.find(
+      (entry) => entry.uid === identifier || entry.profile.key.id === identifier || entry.profile.handle === identifier
+    );
+    if (!matched) fail("NotFound", "error.userNotFound", "Tieba user not found");
+    return matched;
+  }
+  async function loadProfileTimeline(request, context) {
+    const entry = await findProfileEntry(request.profile.id, context);
+    const portrait = entry.portrait;
+    if (!portrait) fail("InvalidResponse", "error.pageUnreadable", "Tieba profile has no portrait id");
+    const mediaOnly = request.tabId === "media";
+    const { batch, skip } = pagePosition(request.page, 1);
+    const options = await readOptions();
+    const collected = [];
+    let currentBatch = batch;
+    let rowsAvailable = false;
+    let exhausted = false;
+    for (let attempt = 0; attempt < (mediaOnly ? 4 : 1); attempt += 1) {
+      const path = "/c/u/feed/myThread_wise?pn=" + encodeURIComponent(String(currentBatch)) + "&rn=50&type=1&portrait=" + encodeURIComponent(portrait);
+      const response = await requestSite(path, context);
+      const root = parseJsonObject(response.body);
+      if (!root) fail("InvalidResponse", "error.pageUnreadable", "Tieba returned an unreadable page");
+      const code = root.error_code ?? root.no ?? root.errno;
+      if (code !== void 0 && Number(code) !== 0) {
+        const message = text(root.error_msg || root.error || root.errmsg);
+        if (/not logined|未登录|没有登录|请登录/i.test(message)) {
+          fail("AuthenticationRequired", "error.loginRequired", "Please sign in to Tieba and try again");
+        }
+        failRemoteMessage("Remote", message, "error.apiUnavailable", "Tieba API is temporarily unavailable");
+      }
+      const data = asObject(root.data) ?? root;
+      const rawRows = Array.isArray(data.list) ? data.list : Array.isArray(data.thread_list) ? data.thread_list : [];
+      const rows = rawRows.map((value) => asObject(value)?.thread_info ?? value);
+      if (!rows.length) {
+        exhausted = true;
+        break;
+      }
+      rowsAvailable = true;
+      const previews = mapThreads(rows, void 0, context, true, options);
+      const visible = mediaOnly ? previews.filter(({ post }) => (post.media?.length ?? 0) > 0) : previews;
+      collected.push(...visible);
+      if (!mediaOnly) break;
+      const showNum = positiveInt(data.show_num);
+      if (visible.length > 0) {
+        if (showNum !== void 0 && collected.length >= showNum) exhausted = true;
+        break;
+      }
+      if (showNum !== void 0 && collected.length >= showNum) {
+        exhausted = true;
+        break;
+      }
+      currentBatch += 1;
+    }
+    const items = collected.map(threadPost);
+    const nextBatch = currentBatch + 1;
+    return pageRows(items, request.page, { batch, skip }, rowsAvailable && !exhausted, nextBatch);
   }
   function readOnlyPostActions(favouritesCount, repliesCount) {
     const actions = [];

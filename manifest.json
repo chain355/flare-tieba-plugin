@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "apiVersion": 2,
   "id": "dev.maxlec.tieba",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "defaultLocale": "zh-Hans",
   "name": {
     "key": "plugin.name",
@@ -57,13 +57,34 @@
             {
               "url": "$accountOrigin/mo/q/newmoindex?need_user=1",
               "cookies": [
-                { "name": "BDUSS", "required": false },
-                { "name": "BDUSS_BFESS", "required": false },
-                { "name": "BAIDUID", "required": false },
-                { "name": "BAIDUID_BFESS", "required": false },
-                { "name": "STOKEN", "required": false },
-                { "name": "BAIDU_WISE_UID", "required": false },
-                { "name": "ab_sr", "required": false }
+                {
+                  "name": "BDUSS",
+                  "required": false
+                },
+                {
+                  "name": "BDUSS_BFESS",
+                  "required": false
+                },
+                {
+                  "name": "BAIDUID",
+                  "required": false
+                },
+                {
+                  "name": "BAIDUID_BFESS",
+                  "required": false
+                },
+                {
+                  "name": "STOKEN",
+                  "required": false
+                },
+                {
+                  "name": "BAIDU_WISE_UID",
+                  "required": false
+                },
+                {
+                  "name": "ab_sr",
+                  "required": false
+                }
               ]
             }
           ]
@@ -84,13 +105,34 @@
           {
             "url": "$accountOrigin/mo/q/newmoindex?need_user=1",
             "cookies": [
-              { "name": "BDUSS", "required": false },
-              { "name": "BDUSS_BFESS", "required": false },
-              { "name": "BAIDUID", "required": false },
-              { "name": "BAIDUID_BFESS", "required": false },
-              { "name": "STOKEN", "required": false },
-              { "name": "BAIDU_WISE_UID", "required": false },
-              { "name": "ab_sr", "required": false }
+              {
+                "name": "BDUSS",
+                "required": false
+              },
+              {
+                "name": "BDUSS_BFESS",
+                "required": false
+              },
+              {
+                "name": "BAIDUID",
+                "required": false
+              },
+              {
+                "name": "BAIDUID_BFESS",
+                "required": false
+              },
+              {
+                "name": "STOKEN",
+                "required": false
+              },
+              {
+                "name": "BAIDU_WISE_UID",
+                "required": false
+              },
+              {
+                "name": "ab_sr",
+                "required": false
+              }
             ]
           }
         ]
@@ -185,7 +227,13 @@
       "flare.datasource.profile/v1": {
         "operations": {
           "byId": {},
-          "byHandle": {}
+          "byHandle": {},
+          "timeline": {
+            "directions": [
+              "refresh",
+              "older"
+            ]
+          }
         }
       }
     },
@@ -236,6 +284,26 @@
           "type": "Post",
           "value": "{id}"
         }
+      }
+    ],
+    "profileTabs": [
+      {
+        "id": "posts",
+        "title": {
+          "key": "profileTab.posts",
+          "fallback": "Posts"
+        },
+        "icon": "List",
+        "display": "List"
+      },
+      {
+        "id": "media",
+        "title": {
+          "key": "profileTab.media",
+          "fallback": "Media"
+        },
+        "icon": "Featured",
+        "display": "Grid"
       }
     ]
   }
