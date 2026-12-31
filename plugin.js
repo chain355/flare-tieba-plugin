@@ -303,6 +303,7 @@
   var FOLLOWED_PAGE_SIZE = 100;
   var HOT_TOPIC_PAGE_SIZE = 15;
   var PC_FORUM_SIGN_SALT = "36770b1f34c9bbf2e7d1a99d2b82fa9e";
+  var WISE_SIGN_SALT = "0039d79dc3cc2075129745a30237a3c4";
   var LANGUAGE = ["zh-CN"];
   var DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36";
   var JSON_HEADERS = {
@@ -1129,6 +1130,17 @@
     if (!matched) fail("NotFound", "error.userNotFound", "Tieba user not found");
     return matched;
   }
+  function signedWiseQuery(params) {
+    const signedParams = {
+      ...params,
+      _client_type: "2",
+      _client_version: "12.64.0",
+      subapp_type: "newwise"
+    };
+    const base = Object.keys(signedParams).sort().map((name) => name + "=" + signedParams[name]).join("");
+    signedParams.sign = md5Ascii(base + WISE_SIGN_SALT);
+    return Object.keys(signedParams).sort().map((name) => encodeURIComponent(name) + "=" + encodeURIComponent(signedParams[name])).join("&");
+  }
   async function loadProfileTimeline(request, context) {
     const entry = await findProfileEntry(request.profile.id, context);
     const portrait = entry.portrait;
@@ -1136,49 +1148,39 @@
     const mediaOnly = request.tabId === "media";
     const { batch, skip } = pagePosition(request.page, 1);
     const options = await readOptions();
-    const collected = [];
-    let currentBatch = batch;
-    let rowsAvailable = false;
-    let exhausted = false;
-    for (let attempt = 0; attempt < (mediaOnly ? 4 : 1); attempt += 1) {
-      const path = "/c/u/feed/myThread_wise?pn=" + encodeURIComponent(String(currentBatch)) + "&rn=50&type=1&portrait=" + encodeURIComponent(portrait);
-      const response = await requestSite(path, context);
-      const root = parseJsonObject(response.body);
-      if (!root) fail("InvalidResponse", "error.pageUnreadable", "Tieba returned an unreadable page");
-      const code = root.error_code ?? root.no ?? root.errno;
-      if (code !== void 0 && Number(code) !== 0) {
-        const message = text(root.error_msg || root.error || root.errmsg);
-        if (/not logined|未登录|没有登录|请登录/i.test(message)) {
-          fail("AuthenticationRequired", "error.loginRequired", "Please sign in to Tieba and try again");
-        }
-        failRemoteMessage("Remote", message, "error.apiUnavailable", "Tieba API is temporarily unavailable");
+    const query = signedWiseQuery({
+      pn: String(batch),
+      rn: "20",
+      type: "1",
+      portrait
+    });
+    const response = await requestSite(
+      "/c/u/feed/myThread_wise?" + query,
+      context,
+      false,
+      {
+        "Subapp-Type": "newwise",
+        Referer: TIEBA_ORIGIN + "/home/main?uid=" + encodeURIComponent(portrait)
       }
-      const data = asObject(root.data) ?? root;
-      const rawRows = Array.isArray(data.list) ? data.list : Array.isArray(data.thread_list) ? data.thread_list : [];
-      const rows = rawRows.map((value) => asObject(value)?.thread_info ?? value);
-      if (!rows.length) {
-        exhausted = true;
-        break;
+    );
+    const root = parseJsonObject(response.body);
+    if (!root) fail("InvalidResponse", "error.pageUnreadable", "Tieba returned an unreadable page");
+    const code = root.error_code ?? root.no ?? root.errno;
+    if (code !== void 0 && Number(code) !== 0) {
+      const message = text(root.error_msg || root.error || root.errmsg);
+      if (/not logined|未登录|没有登录|请登录/i.test(message)) {
+        fail("AuthenticationRequired", "error.loginRequired", "Please sign in to Tieba and try again");
       }
-      rowsAvailable = true;
-      const previews = mapThreads(rows, void 0, context, true, options);
-      const visible = mediaOnly ? previews.filter(({ post }) => (post.media?.length ?? 0) > 0) : previews;
-      collected.push(...visible);
-      if (!mediaOnly) break;
-      const showNum = positiveInt(data.show_num);
-      if (visible.length > 0) {
-        if (showNum !== void 0 && collected.length >= showNum) exhausted = true;
-        break;
-      }
-      if (showNum !== void 0 && collected.length >= showNum) {
-        exhausted = true;
-        break;
-      }
-      currentBatch += 1;
+      failRemoteMessage("Remote", message, "error.apiUnavailable", "Tieba API is temporarily unavailable");
     }
-    const items = collected.map(threadPost);
-    const nextBatch = currentBatch + 1;
-    return pageRows(items, request.page, { batch, skip }, rowsAvailable && !exhausted, nextBatch);
+    const data = asObject(root.data) ?? root;
+    const rawRows = Array.isArray(data.list) ? data.list : Array.isArray(data.thread_list) ? data.thread_list : [];
+    const rows = rawRows.map((value) => asObject(value)?.thread_info ?? value);
+    const previews = mapThreads(rows, void 0, context, true, options);
+    const visible = mediaOnly ? previews.filter(({ post }) => (post.media?.length ?? 0) > 0) : previews;
+    const items = visible.map(threadPost);
+    const hasMore = rows.length > 0 && isTrue(data.has_more) || rows.length >= 20;
+    return pageRows(items, request.page, { batch, skip }, hasMore, batch + 1);
   }
   function readOnlyPostActions(favouritesCount, repliesCount) {
     const actions = [];
@@ -2039,9 +2041,9 @@
   function avatarUrl(portrait) {
     return httpsUrl(portrait) ?? (/^[\w.-]+(?:\?t=\d+)?$/.test(portrait) ? "https://himg.bdimg.com/sys/portrait/item/" + portrait : void 0);
   }
-  async function requestSite(path, context, html = false) {
+  async function requestSite(path, context, html = false, headers) {
     const url = context.origin + path;
-    const response = await hostRequest(url, await readSession(context), html);
+    const response = await hostRequest(url, await readSession(context), html, headers ? { headers } : void 0);
     await syncResponseCookies(response.headers, context);
     requireStatus(response, context, url);
     if (await isBaiduSecurityChallenge(response.body)) {
@@ -2206,7 +2208,9 @@
   }
   function throwSecurityChallenge(response, context, requestUrl) {
     if (context?.scope === "account") {
-      const challengeUrl = approvedChallengeUrl(response.redirectUrl || response.url || requestUrl, context.origin);
+      const rawChallengeUrl = response.redirectUrl || response.url || requestUrl;
+      const approved = approvedChallengeUrl(rawChallengeUrl, context.origin);
+      const challengeUrl = /^https?:\/\/[^/]+\/(?:c|mg|mo)\//i.test(approved) ? context.origin + "/" : approved;
       throw flare.error({
         code: "ChallengeRequired",
         message: { key: "error.challengeRequired", fallback: "Complete Baidu security verification to continue reading Tieba" },
