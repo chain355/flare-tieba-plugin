@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "apiVersion": 2,
   "id": "dev.maxlec.tieba",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "defaultLocale": "zh-Hans",
   "name": {
     "key": "plugin.name",
@@ -235,6 +235,15 @@
             ]
           }
         }
+      },
+      "flare.datasource.relation/v1": {
+        "operations": {
+          "state": {},
+          "mutate": {}
+        },
+        "relationActions": [
+          "follow"
+        ]
       }
     },
     "composeDefaults": {
@@ -260,6 +269,15 @@
           "fallback": "Recommended posts"
         },
         "icon": "Home",
+        "display": "List"
+      },
+      {
+        "id": "followed-users",
+        "title": {
+          "key": "timeline.followedUsers.title",
+          "fallback": "Followed users"
+        },
+        "icon": "Follow",
         "display": "List"
       }
     ],

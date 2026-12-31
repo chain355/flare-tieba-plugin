@@ -334,7 +334,8 @@
     "flare.datasource.post/v1": ["detail", "context", "contextTabs", "contextPage"],
     "flare.datasource.compose/v2": ["publish"],
     "flare.datasource.search/v1": ["posts", "profiles", "discoverPosts", "discoverProfiles", "discoverHashtags"],
-    "flare.datasource.profile/v1": ["byId", "byHandle", "timeline"]
+    "flare.datasource.profile/v1": ["byId", "byHandle", "timeline"],
+    "flare.datasource.relation/v1": ["state", "mutate"]
   };
   var DEFAULT_OPTIONS = {
     hideAds: true,
@@ -432,6 +433,7 @@
           const { timelineId, page } = request;
           if (timelineId === "hot") return pageRows(await hotTopics(context), page);
           if (timelineId === "recommend") return loadRecommendations(page, context);
+          if (timelineId === "followed-users") return loadFollowedUsersTimeline(page, context);
           const forum = text(request.parameters.kw || page.parameters.kw || timelineId.match(/^forum:(.+)$/)?.[1]).trim();
           if (!forum) fail("Unsupported", "error.timelineForumMissing", "No forum matches this timeline");
           return loadForum(forum, page, context);
@@ -475,6 +477,53 @@
           return findProfile(handle, context);
         },
         timeline: loadProfileTimeline
+      },
+      relation: {
+        async state(request, context) {
+          const owner = followOwner(context);
+          const followed = await readFollowedUsers(owner);
+          const following = followed.some((user) => user.id === request.key.id || user.uid && user.uid === request.key.id);
+          return {
+            profileKey: request.key,
+            following,
+            actionTokens: { Follow: request.key.id, Unfollow: request.key.id }
+          };
+        },
+        async mutate(request, context) {
+          if (request.action !== "Follow" && request.action !== "Unfollow") {
+            fail("Unsupported", "error.readOnly", "Only local follow and unfollow are supported");
+          }
+          const follow = request.action === "Follow";
+          const owner = followOwner(context);
+          let entry;
+          if (follow) {
+            try {
+              const matched = await findProfileEntry(request.key.id, context);
+              entry = {
+                id: matched.profile.key.id,
+                uid: matched.uid,
+                portrait: matched.portrait,
+                displayName: matched.profile.displayName,
+                avatarUrl: matched.profile.avatarUrl
+              };
+            } catch {
+              entry = { id: request.key.id };
+            }
+          }
+          await updateFollowedUsers(owner, (users) => {
+            const next = users.filter((user) => user.id !== request.key.id && !(entry?.uid && user.uid === entry.uid));
+            if (follow && entry) next.unshift({ ...entry, addedAt: (/* @__PURE__ */ new Date()).toISOString() });
+            return next;
+          });
+          return {
+            type: "updatedRelation",
+            relation: {
+              profileKey: request.key,
+              following: follow,
+              actionTokens: { Follow: request.key.id, Unfollow: request.key.id }
+            }
+          };
+        }
       },
       post: {
         async detail({ key: { id } }, context) {
@@ -1141,16 +1190,12 @@
     signedParams.sign = md5Ascii(base + WISE_SIGN_SALT);
     return Object.keys(signedParams).sort().map((name) => encodeURIComponent(name) + "=" + encodeURIComponent(signedParams[name])).join("&");
   }
-  async function loadProfileTimeline(request, context) {
-    const entry = await findProfileEntry(request.profile.id, context);
+  async function fetchUserThreadPage(entry, batch, context, options, rn = 20) {
     const portrait = entry.portrait;
-    if (!portrait) fail("InvalidResponse", "error.pageUnreadable", "Tieba profile has no portrait id");
-    const mediaOnly = request.tabId === "media";
-    const { batch, skip } = pagePosition(request.page, 1);
-    const options = await readOptions();
+    if (!portrait) return { posts: [], hasMore: false };
     const query = signedWiseQuery({
       pn: String(batch),
-      rn: "20",
+      rn: String(rn),
       type: "1",
       portrait
     });
@@ -1176,11 +1221,104 @@
     const data = asObject(root.data) ?? root;
     const rawRows = Array.isArray(data.list) ? data.list : Array.isArray(data.thread_list) ? data.thread_list : [];
     const rows = rawRows.map((value) => asObject(value)?.thread_info ?? value);
-    const previews = mapThreads(rows, void 0, context, true, options);
-    const visible = mediaOnly ? previews.filter(({ post }) => (post.media?.length ?? 0) > 0) : previews;
+    const posts = mapThreads(rows, void 0, context, true, options);
+    const hasMore = rows.length > 0 && isTrue(data.has_more) || rows.length >= rn;
+    return { posts, hasMore };
+  }
+  async function loadProfileTimeline(request, context) {
+    const entry = await findProfileEntry(request.profile.id, context);
+    if (!entry.portrait) fail("InvalidResponse", "error.pageUnreadable", "Tieba profile has no portrait id");
+    const mediaOnly = request.tabId === "media";
+    const { batch, skip } = pagePosition(request.page, 1);
+    const options = await readOptions();
+    const result = await fetchUserThreadPage(entry, batch, context, options);
+    const visible = mediaOnly ? result.posts.filter(({ post }) => (post.media?.length ?? 0) > 0) : result.posts;
     const items = visible.map(threadPost);
-    const hasMore = rows.length > 0 && isTrue(data.has_more) || rows.length >= 20;
-    return pageRows(items, request.page, { batch, skip }, hasMore, batch + 1);
+    return pageRows(items, request.page, { batch, skip }, result.hasMore, batch + 1);
+  }
+  function followOwner(context) {
+    return context.accountId ?? "guest";
+  }
+  async function readFollowedUsers(owner) {
+    if (!flare.storage?.open) return [];
+    try {
+      const snapshot = await flare.storage.open("followedUsers").read();
+      return asArray(snapshot.values.users).map((value) => asObject(value)).filter((value) => Boolean(value)).filter((value) => text(value.owner) === owner).map((value) => ({
+        id: text(value.id),
+        uid: text(value.uid) || void 0,
+        portrait: text(value.portrait) || void 0,
+        displayName: text(value.displayName) || void 0,
+        avatarUrl: text(value.avatarUrl) || void 0,
+        addedAt: text(value.addedAt) || void 0
+      })).filter((user) => user.id);
+    } catch {
+      return [];
+    }
+  }
+  async function updateFollowedUsers(owner, transform) {
+    if (!flare.storage?.open) return;
+    const store = flare.storage.open("followedUsers");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const snapshot = await store.read();
+      const existing = asArray(snapshot.values.users).map((value) => asObject(value)).filter((value) => Boolean(value));
+      const current = existing.filter((value) => text(value.owner) === owner).map((value) => ({
+        id: text(value.id),
+        uid: text(value.uid) || void 0,
+        portrait: text(value.portrait) || void 0,
+        displayName: text(value.displayName) || void 0,
+        avatarUrl: text(value.avatarUrl) || void 0,
+        addedAt: text(value.addedAt) || void 0
+      })).filter((user) => user.id);
+      const next = transform(current).map((user) => ({ ...user, owner }));
+      const others = existing.filter((value) => text(value.owner) !== owner);
+      try {
+        await store.write({ set: { users: [...next, ...others].slice(0, 500) } }, { expectedRevision: snapshot.revision });
+        return;
+      } catch {
+      }
+    }
+  }
+  async function loadFollowedUsersTimeline(page, context) {
+    const owner = followOwner(context);
+    const followed = await readFollowedUsers(owner);
+    if (!followed.length) return { items: [], endReached: true };
+    const { batch, skip } = pagePosition(page, 1);
+    const options = await readOptions();
+    const previews = [];
+    const seen = /* @__PURE__ */ new Set();
+    let hasMore = false;
+    for (let index = 0; index < followed.length; index += 3) {
+      const chunk = followed.slice(index, index + 3);
+      const resolved = await Promise.all(chunk.map(async (user) => {
+        let portrait = user.portrait;
+        if (!portrait) {
+          try {
+            const matched = await findProfileEntry(user.id, context);
+            portrait = matched.portrait;
+            if (portrait) {
+              await updateFollowedUsers(
+                owner,
+                (users) => users.map((item) => item.id === user.id ? { ...item, portrait, uid: item.uid ?? matched.uid } : item)
+              );
+            }
+          } catch {
+          }
+        }
+        return portrait ? fetchUserThreadPage({ portrait }, batch, context, options, 10) : { posts: [], hasMore: false };
+      }));
+      for (const result of resolved) {
+        hasMore = hasMore || result.hasMore;
+        for (const preview of result.posts) {
+          const tid = preview.post.key.id.replace(/^feed:/, "");
+          if (seen.has(tid)) continue;
+          seen.add(tid);
+          previews.push(preview);
+        }
+      }
+    }
+    previews.sort((a, b) => Date.parse(b.post.createdAt) - Date.parse(a.post.createdAt));
+    const items = previews.map(threadPost);
+    return pageRows(items, page, { batch, skip }, hasMore, batch + 1);
   }
   function readOnlyPostActions(favouritesCount, repliesCount) {
     const actions = [];

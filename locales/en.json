@@ -48,5 +48,6 @@
   "error.remoteDetail": "{message}",
   "error.readOnly": "Tieba plugin is read-only and does not support replying or posting",
   "profileTab.posts": "Posts",
-  "profileTab.media": "Media"
+  "profileTab.media": "Media",
+  "timeline.followedUsers.title": "Followed users"
 }

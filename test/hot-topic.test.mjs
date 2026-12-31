@@ -753,10 +753,13 @@ test("post contextTabs and contextPage support OP-only, descending order, inline
 
 test("v2 read-only manifest, timelinePage forum browsing, sessionChallenge, UA/Set-Cookie sync, and settings", async () => {
   const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-  // C1: Strictly read-only manifest (compose/v2 publish stub rejects all writes, used only for disabled Reply counters)
+  // C1: No writes to Tieba servers; relation only manages an on-device follow list for the local timeline.
   assert.equal(manifest.platform.capabilities["flare.datasource.compose/v1"], undefined);
   assert.deepEqual(manifest.platform.composeDefaults, { supportedTypes: ["reply"] });
-  assert.equal(manifest.platform.capabilities["flare.datasource.relation/v1"], undefined);
+  assert.deepEqual(manifest.platform.capabilities["flare.datasource.relation/v1"], {
+    operations: { state: {}, mutate: {} },
+    relationActions: ["follow"],
+  });
   assert.equal(manifest.platform.capabilities["flare.datasource.post/v1"].operations.mutate, undefined);
   assert.equal(manifest.platform.allowCustomOrigin, false);
   assert.equal(manifest.platform.recommendedOrigins[0].origin, "https://tieba.baidu.com");

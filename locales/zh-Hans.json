@@ -48,5 +48,6 @@
   "error.remoteDetail": "{message}",
   "error.readOnly": "贴吧插件为只读模式，不支持回帖或发帖",
   "profileTab.posts": "动态",
-  "profileTab.media": "媒体"
+  "profileTab.media": "媒体",
+  "timeline.followedUsers.title": "关注用户"
 }
